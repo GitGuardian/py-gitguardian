@@ -40,6 +40,7 @@ from .models import (
     InvitationParameters,
     JWTResponse,
     JWTService,
+    MachineEnrollmentResponse,
     MCPActivityBulkResponse,
     MCPActivityRequest,
     MCPActivityResponse,
@@ -129,7 +130,12 @@ def load_detail(resp: Response) -> Detail:
             ),
             None,
         )
-    return Detail.from_dict({"detail": resp.text if message is None else message})
+    code = None
+    if isinstance(data, dict) and isinstance(data.get("code"), str):
+        code = data["code"]
+    return Detail.from_dict(
+        {"detail": resp.text if message is None else message, "code": code}
+    )
 
 
 def is_ok(resp: Response) -> bool:
@@ -784,6 +790,55 @@ class GGClient:
         self.secret_scan_preferences = metadata.secret_scan_preferences
         self.remediation_messages = metadata.remediation_messages
         return None
+
+    def enroll_machine(
+        self,
+        *,
+        machine_id: str,
+        hostname: str,
+        os: str,
+        ggshield_version: str,
+        user_email: Optional[str] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Union[Detail, MachineEnrollmentResponse]:
+        """
+        Enroll a machine via the /machine-tokens/enroll endpoint of the API, and get
+        a new machine access token bound to it.
+
+        The client must use a service account token with the `endpoints:enroll`
+        scope. When the enrollment is refused, `Detail.code` holds one of the
+        `MachineAccessTokenErrorCode` values.
+
+        :param machine_id: identifier of the machine given by its operating system
+        :param hostname: hostname of the machine
+        :param os: operating system of the machine
+        :param ggshield_version: version of ggshield
+        :param user_email: email of the main user of the machine
+        :param extra_headers: additional headers to add to the request
+        :return: Detail or MachineEnrollmentResponse and status code
+        """
+        try:
+            resp = self.post(
+                endpoint="machine-tokens/enroll",
+                extra_headers=extra_headers,
+                data={
+                    "machine_id": machine_id,
+                    "hostname": hostname,
+                    "os": os,
+                    "ggshield_version": ggshield_version,
+                    "user_email": user_email,
+                },
+            )
+        except requests.exceptions.ReadTimeout:
+            result = Detail("The request timed out.")
+            result.status_code = 504
+        else:
+            if is_create_ok(resp):
+                result = MachineEnrollmentResponse.from_dict(resp.json())
+            else:
+                result = load_detail(resp)
+            result.status_code = resp.status_code
+        return result
 
     def create_jwt(
         self,

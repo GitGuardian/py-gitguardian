@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Type
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 import responses
 from marshmallow import ValidationError
 from responses import matchers
@@ -42,6 +43,8 @@ from pygitguardian.models import (
     Invitation,
     JWTResponse,
     JWTService,
+    MachineAccessTokenErrorCode,
+    MachineEnrollmentResponse,
     MCPActivityBulkResponse,
     MCPActivityRequest,
     MCPActivityResponse,
@@ -512,6 +515,40 @@ def test_load_detail_json_error_body(client: GGClient, body: str, expected_detai
     assert isinstance(obj, Detail)
     assert obj.status_code == 403
     assert obj.detail == expected_detail
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "body, expected_code",
+    [
+        pytest.param(
+            '{"detail": "Blocked.", "code": "machine_blocked"}',
+            "machine_blocked",
+            id="code",
+        ),
+        pytest.param('{"detail": "Forbidden."}', None, id="no-code"),
+        pytest.param('{"detail": "Forbidden.", "code": 42}', None, id="code-not-str"),
+    ],
+)
+def test_load_detail_keeps_error_code(
+    client: GGClient, body: str, expected_code: Optional[str]
+):
+    """
+    GIVEN a JSON error that may carry a code
+    WHEN the client loads its Detail
+    THEN the Detail keeps the code when it is a string
+    """
+    responses.post(
+        url=client._url_from_endpoint("scan", "v1"),
+        status=403,
+        body=body,
+        content_type="application/json",
+    )
+
+    obj = client.content_scan("some content")
+
+    assert isinstance(obj, Detail)
+    assert obj.code == expected_code
 
 
 @pytest.mark.parametrize(
@@ -2212,3 +2249,159 @@ def test_send_agent_activity_includes_user_in_payload(client: GGClient):
     assert isinstance(result, AgentActivityResponse)
     assert result.ingested == 1
     assert result.dropped == 2  # parsed; defaults to 0 if the server omits it
+
+
+@responses.activate
+def test_enroll_machine(client: GGClient):
+    """
+    GIVEN a ggclient with an enrollment token
+    WHEN calling enroll_machine
+    THEN the machine is sent to the enroll endpoint
+    AND the method returns the new machine access token
+    """
+    mock_response = responses.post(
+        url=client._url_from_endpoint("machine-tokens/enroll", "v1"),
+        match=[
+            matchers.json_params_matcher(
+                {
+                    "machine_id": "4C4C4544-0042-3510-8052-B4C04F4E3732",
+                    "hostname": "alice-mbp",
+                    "os": "macOS 15.1",
+                    "ggshield_version": "1.40.0",
+                    "user_email": "alice@example.com",
+                }
+            )
+        ],
+        content_type="application/json",
+        status=201,
+        json={
+            "key": "gg_mat_key",
+            "token_id": "5ddaad0c-5a0c-4674-beb5-1cd198d13360",
+            "endpoint_id": 42,
+            "scopes": ["scan", "endpoints:send"],
+            "expire_at": "2027-02-24T12:40:55.662949Z",
+        },
+    )
+
+    result = client.enroll_machine(
+        machine_id="4C4C4544-0042-3510-8052-B4C04F4E3732",
+        hostname="alice-mbp",
+        os="macOS 15.1",
+        ggshield_version="1.40.0",
+        user_email="alice@example.com",
+    )
+
+    assert mock_response.call_count == 1
+    assert isinstance(result, MachineEnrollmentResponse)
+    assert result.status_code == 201
+    assert result.key == "gg_mat_key"
+    assert str(result.token_id) == "5ddaad0c-5a0c-4674-beb5-1cd198d13360"
+    assert result.endpoint_id == 42
+    assert result.scopes == ["scan", "endpoints:send"]
+    assert result.expire_at == datetime(
+        2027, 2, 24, 12, 40, 55, 662949, tzinfo=timezone.utc
+    )
+
+
+@responses.activate
+def test_enroll_machine_without_expiration(client: GGClient):
+    """
+    GIVEN a workspace without a machine access token max lifetime
+    WHEN calling enroll_machine
+    THEN the new machine access token has no expiration date
+    """
+    responses.post(
+        url=client._url_from_endpoint("machine-tokens/enroll", "v1"),
+        content_type="application/json",
+        status=201,
+        json={
+            "key": "gg_mat_key",
+            "token_id": "5ddaad0c-5a0c-4674-beb5-1cd198d13360",
+            "endpoint_id": 42,
+            "scopes": ["scan"],
+            "expire_at": None,
+        },
+    )
+
+    result = client.enroll_machine(
+        machine_id="machine",
+        hostname="host",
+        os="linux",
+        ggshield_version="1.40.0",
+    )
+
+    assert isinstance(result, MachineEnrollmentResponse)
+    assert result.expire_at is None
+
+
+@responses.activate
+def test_enroll_machine_timeout(client: GGClient):
+    """
+    GIVEN an enroll endpoint that does not answer in time
+    WHEN calling enroll_machine
+    THEN the method returns a Detail with a 504 status code
+    """
+    responses.post(
+        url=client._url_from_endpoint("machine-tokens/enroll", "v1"),
+        body=requests.exceptions.ReadTimeout(),
+    )
+
+    result = client.enroll_machine(
+        machine_id="machine",
+        hostname="host",
+        os="linux",
+        ggshield_version="1.40.0",
+    )
+
+    assert isinstance(result, Detail)
+    assert result.status_code == 504
+    assert result.detail == "The request timed out."
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "status, code",
+    [
+        pytest.param(403, MachineAccessTokenErrorCode.MACHINE_BLOCKED, id="blocked"),
+        pytest.param(
+            403,
+            MachineAccessTokenErrorCode.MACHINE_ACCESS_TOKEN_LIMIT_REACHED,
+            id="limit-reached",
+        ),
+        pytest.param(
+            409,
+            MachineAccessTokenErrorCode.MACHINE_ALREADY_ENROLLED,
+            id="already-enrolled",
+        ),
+        pytest.param(
+            409,
+            MachineAccessTokenErrorCode.MACHINE_ENROLLMENT_IN_PROGRESS,
+            id="in-progress",
+        ),
+    ],
+)
+def test_enroll_machine_refused(
+    client: GGClient, status: int, code: MachineAccessTokenErrorCode
+):
+    """
+    GIVEN an enrollment the API refuses
+    WHEN calling enroll_machine
+    THEN the method returns a Detail with the code of the refusal
+    """
+    responses.post(
+        url=client._url_from_endpoint("machine-tokens/enroll", "v1"),
+        content_type="application/json",
+        status=status,
+        json={"detail": "Refused.", "code": code.value},
+    )
+
+    result = client.enroll_machine(
+        machine_id="machine",
+        hostname="host",
+        os="linux",
+        ggshield_version="1.40.0",
+    )
+
+    assert isinstance(result, Detail)
+    assert result.status_code == status
+    assert result.code == code
