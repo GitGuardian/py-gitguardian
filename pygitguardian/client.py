@@ -22,6 +22,7 @@ from .config import (
 from .models import (
     AgentActivityResponse,
     AIDiscovery,
+    APITokenCreatedResponse,
     APITokensResponse,
     CreateInvitation,
     CreateInvitationParameters,
@@ -40,6 +41,7 @@ from .models import (
     InvitationParameters,
     JWTResponse,
     JWTService,
+    MachineEnrollmentResponse,
     MCPActivityBulkResponse,
     MCPActivityRequest,
     MCPActivityResponse,
@@ -61,6 +63,7 @@ from .models import (
     TeamMemberParameters,
     TeamSourceParameters,
     TeamsParameters,
+    TokenType,
     UpdateMember,
     UpdateTeam,
     UpdateTeamSource,
@@ -129,7 +132,12 @@ def load_detail(resp: Response) -> Detail:
             ),
             None,
         )
-    return Detail.from_dict({"detail": resp.text if message is None else message})
+    code = None
+    if isinstance(data, dict) and isinstance(data.get("code"), str):
+        code = data["code"]
+    return Detail.from_dict(
+        {"detail": resp.text if message is None else message, "code": code}
+    )
 
 
 def is_ok(resp: Response) -> bool:
@@ -441,6 +449,61 @@ class GGClient:
         else:
             if is_ok(resp):
                 result = APITokensResponse.from_dict(resp.json())
+            else:
+                result = load_detail(resp)
+            result.status_code = resp.status_code
+        return result
+
+    def create_api_token(
+        self,
+        *,
+        name: str,
+        type_: Union[TokenType, str],
+        scopes: List[str],
+        lifetime: int,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Union[Detail, APITokenCreatedResponse]:
+        """
+        Create an API token via the /api_tokens endpoint of the API, from the token
+        of the client. The type must be the type of the token of the client, and the
+        scopes cannot exceed its scopes.
+
+        - A personal access token creates a personal access token, and a service
+          account token creates a service account token.
+        - A machine access token can only create its own renewal: the token of the
+          client is revoked at once, so use the key of the returned token for the
+          next calls. Calling again with the old key revokes the new token. As for
+          any call made with a machine access token, the request must send the
+          `GGShield-Machine-Id` header, from the session headers or
+          `extra_headers`. When a workspace admin blocked the machine,
+          `Detail.code` is `MachineAccessTokenErrorCode.MACHINE_BLOCKED`.
+
+        :param name: name of the new token
+        :param type_: type of the new token
+        :param scopes: scopes of the new token
+        :param lifetime: number of days before the new token expires. For a machine
+            access token, 0 gets the machine access token max lifetime of the
+            workspace
+        :param extra_headers: additional headers to add to the request
+        :return: Detail or APITokenCreatedResponse and status code
+        """
+        try:
+            resp = self.post(
+                endpoint="api_tokens",
+                extra_headers=extra_headers,
+                data={
+                    "name": name,
+                    "type": TokenType(type_).value,
+                    "scopes": scopes,
+                    "lifetime": lifetime,
+                },
+            )
+        except requests.exceptions.ReadTimeout:
+            result = Detail("The request timed out.")
+            result.status_code = 504
+        else:
+            if is_create_ok(resp):
+                result = APITokenCreatedResponse.from_dict(resp.json())
             else:
                 result = load_detail(resp)
             result.status_code = resp.status_code
@@ -784,6 +847,55 @@ class GGClient:
         self.secret_scan_preferences = metadata.secret_scan_preferences
         self.remediation_messages = metadata.remediation_messages
         return None
+
+    def enroll_machine(
+        self,
+        *,
+        machine_id: str,
+        hostname: str,
+        os: str,
+        ggshield_version: str,
+        user_email: Optional[str] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Union[Detail, MachineEnrollmentResponse]:
+        """
+        Enroll a machine via the /machine-tokens/enroll endpoint of the API, and get
+        a new machine access token bound to it.
+
+        The client must use a service account token with the `endpoints:enroll`
+        scope. When the enrollment is refused, `Detail.code` holds one of the
+        `MachineAccessTokenErrorCode` values.
+
+        :param machine_id: identifier of the machine given by its operating system
+        :param hostname: hostname of the machine
+        :param os: operating system of the machine
+        :param ggshield_version: version of ggshield
+        :param user_email: email of the main user of the machine
+        :param extra_headers: additional headers to add to the request
+        :return: Detail or MachineEnrollmentResponse and status code
+        """
+        try:
+            resp = self.post(
+                endpoint="machine-tokens/enroll",
+                extra_headers=extra_headers,
+                data={
+                    "machine_id": machine_id,
+                    "hostname": hostname,
+                    "os": os,
+                    "ggshield_version": ggshield_version,
+                    "user_email": user_email,
+                },
+            )
+        except requests.exceptions.ReadTimeout:
+            result = Detail("The request timed out.")
+            result.status_code = 504
+        else:
+            if is_create_ok(resp):
+                result = MachineEnrollmentResponse.from_dict(resp.json())
+            else:
+                result = load_detail(resp)
+            result.status_code = resp.status_code
+        return result
 
     def create_jwt(
         self,

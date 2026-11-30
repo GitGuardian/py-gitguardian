@@ -116,6 +116,7 @@ class Document(Base):
 
 class DetailSchema(BaseSchema):
     detail = fields.String(required=True)
+    code = fields.String(allow_none=True, load_default=None)
 
     @pre_load
     def rename_errors(
@@ -138,15 +139,22 @@ class Detail(FromDictWithBase):
 
     Attributes:
         detail (str): response string
+        code (Optional[str]): machine-readable reason of the error, set by the
+            endpoints that document one
     """
 
     SCHEMA = DetailSchema()
 
     def __init__(
-        self, detail: str, status_code: Optional[int] = None, **kwargs: Any
+        self,
+        detail: str,
+        status_code: Optional[int] = None,
+        code: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(status_code=status_code)
         self.detail = detail
+        self.code = code
 
     def __repr__(self) -> str:
         return f"{self.status_code}:{self.detail}"
@@ -758,6 +766,7 @@ class HealthCheckResponse(Base):
 class TokenType(str, Enum):
     PERSONAL_ACCESS_TOKEN = "personal_access_token"
     SERVICE_ACCOUNT = "service_account"
+    MACHINE_ACCESS_TOKEN = "machine_access_token"
 
 
 class TokenStatus(str, Enum):
@@ -790,6 +799,7 @@ class TokenScope(str, Enum):
     NHI_READ = "nhi:read"
     NHI_WRITE = "nhi:write"
     ENDPOINTS_SEND = "endpoints:send"
+    ENDPOINTS_ENROLL = "endpoints:enroll"
     AI_DISCOVER_SEND = "ai-discover:send"
     CUSTOM_TAGS_READ = "custom_tags:read"
     CUSTOM_TAGS_WRITE = "custom_tags:write"
@@ -852,6 +862,31 @@ class APITokensResponse(Base, FromDictMixin):
         self.scopes = scopes or []
 
 
+class APITokenCreatedResponseSchema(APITokensResponseSchema):
+    key = fields.String(required=True)
+
+    # Same name as the parent hook, so that it replaces it
+    @post_load
+    def make_api_tokens_response(
+        self, data: Dict[str, Any], **kwargs: Any
+    ) -> "APITokenCreatedResponse":
+        return APITokenCreatedResponse(**data)
+
+
+class APITokenCreatedResponse(APITokensResponse):
+    """
+    A token created by the /api_tokens endpoint: a personal access token, a service
+    account token, or the renewal of a machine access token. The clear text `key`
+    is only returned in this response.
+    """
+
+    SCHEMA = APITokenCreatedResponseSchema()
+
+    def __init__(self, key: str, **kwargs: Any):
+        super().__init__(**kwargs)
+        self.key = key
+
+
 @dataclass
 class SecretScanPreferences:
     maximum_document_size: int = DOCUMENT_SIZE_THRESHOLD_BYTES
@@ -881,6 +916,60 @@ ServerMetadata.SCHEMA = cast(
     BaseSchema,
     marshmallow_dataclass.class_schema(ServerMetadata, base_schema=BaseSchema)(),
 )
+
+
+class MachineAccessTokenErrorCode(str, Enum):
+    """
+    Values of `Detail.code` when the enrollment or the renewal of a machine access
+    token is refused.
+    """
+
+    MACHINE_BLOCKED = "machine_blocked"
+    MACHINE_ACCESS_TOKEN_LIMIT_REACHED = "machine_access_token_limit_reached"
+    MACHINE_ALREADY_ENROLLED = "machine_already_enrolled"
+    MACHINE_ENROLLMENT_IN_PROGRESS = "machine_enrollment_in_progress"
+
+
+class MachineEnrollmentResponseSchema(BaseSchema):
+    key = fields.String(required=True)
+    token_id = fields.UUID(required=True)
+    endpoint_id = fields.Int(required=True)
+    scopes = fields.List(fields.String(), required=True)
+    expire_at = fields.AwareDateTime(allow_none=True, load_default=None)
+
+    @post_load
+    def make_machine_enrollment_response(
+        self, data: Dict[str, Any], **kwargs: Any
+    ) -> "MachineEnrollmentResponse":
+        return MachineEnrollmentResponse(**data)
+
+
+class MachineEnrollmentResponse(Base, FromDictMixin):
+    """
+    A machine enrolled through the /machine-tokens/enroll endpoint, with its new
+    machine access token. The clear text `key` is only returned in this response.
+    """
+
+    SCHEMA = MachineEnrollmentResponseSchema()
+
+    def __init__(
+        self,
+        key: str,
+        token_id: UUID,
+        endpoint_id: int,
+        scopes: List[str],
+        expire_at: Optional[datetime] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__()
+        self.key = key
+        self.token_id = token_id
+        self.endpoint_id = endpoint_id
+        self.scopes = scopes
+        self.expire_at = expire_at
+
+    def __repr__(self) -> str:
+        return f"machine_enrollment:{self.endpoint_id} token:{self.token_id}"
 
 
 class JWTResponseSchema(BaseSchema):
