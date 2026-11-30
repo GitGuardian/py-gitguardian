@@ -22,6 +22,7 @@ from .config import (
 from .models import (
     AgentActivityResponse,
     AIDiscovery,
+    APITokenCreatedResponse,
     APITokensResponse,
     CreateInvitation,
     CreateInvitationParameters,
@@ -62,6 +63,7 @@ from .models import (
     TeamMemberParameters,
     TeamSourceParameters,
     TeamsParameters,
+    TokenType,
     UpdateMember,
     UpdateTeam,
     UpdateTeamSource,
@@ -447,6 +449,61 @@ class GGClient:
         else:
             if is_ok(resp):
                 result = APITokensResponse.from_dict(resp.json())
+            else:
+                result = load_detail(resp)
+            result.status_code = resp.status_code
+        return result
+
+    def create_api_token(
+        self,
+        *,
+        name: str,
+        type_: Union[TokenType, str],
+        scopes: List[str],
+        lifetime: int,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Union[Detail, APITokenCreatedResponse]:
+        """
+        Create an API token via the /api_tokens endpoint of the API, from the token
+        of the client. The type must be the type of the token of the client, and the
+        scopes cannot exceed its scopes.
+
+        - A personal access token creates a personal access token, and a service
+          account token creates a service account token.
+        - A machine access token can only create its own renewal: the token of the
+          client is revoked at once, so use the key of the returned token for the
+          next calls. Calling again with the old key revokes the new token. As for
+          any call made with a machine access token, the request must send the
+          `GGShield-Machine-Id` header, from the session headers or
+          `extra_headers`. When a workspace admin blocked the machine,
+          `Detail.code` is `MachineAccessTokenErrorCode.MACHINE_BLOCKED`.
+
+        :param name: name of the new token
+        :param type_: type of the new token
+        :param scopes: scopes of the new token
+        :param lifetime: number of days before the new token expires. For a machine
+            access token, 0 gets the machine access token max lifetime of the
+            workspace
+        :param extra_headers: additional headers to add to the request
+        :return: Detail or APITokenCreatedResponse and status code
+        """
+        try:
+            resp = self.post(
+                endpoint="api_tokens",
+                extra_headers=extra_headers,
+                data={
+                    "name": name,
+                    "type": TokenType(type_).value,
+                    "scopes": scopes,
+                    "lifetime": lifetime,
+                },
+            )
+        except requests.exceptions.ReadTimeout:
+            result = Detail("The request timed out.")
+            result.status_code = 504
+        else:
+            if is_create_ok(resp):
+                result = APITokenCreatedResponse.from_dict(resp.json())
             else:
                 result = load_detail(resp)
             result.status_code = resp.status_code

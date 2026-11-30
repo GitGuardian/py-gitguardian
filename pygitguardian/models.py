@@ -862,6 +862,31 @@ class APITokensResponse(Base, FromDictMixin):
         self.scopes = scopes or []
 
 
+class APITokenCreatedResponseSchema(APITokensResponseSchema):
+    key = fields.String(required=True)
+
+    # Same name as the parent hook, so that it replaces it
+    @post_load
+    def make_api_tokens_response(
+        self, data: Dict[str, Any], **kwargs: Any
+    ) -> "APITokenCreatedResponse":
+        return APITokenCreatedResponse(**data)
+
+
+class APITokenCreatedResponse(APITokensResponse):
+    """
+    A token created by the /api_tokens endpoint: a personal access token, a service
+    account token, or the renewal of a machine access token. The clear text `key`
+    is only returned in this response.
+    """
+
+    SCHEMA = APITokenCreatedResponseSchema()
+
+    def __init__(self, key: str, **kwargs: Any):
+        super().__init__(**kwargs)
+        self.key = key
+
+
 @dataclass
 class SecretScanPreferences:
     maximum_document_size: int = DOCUMENT_SIZE_THRESHOLD_BYTES
