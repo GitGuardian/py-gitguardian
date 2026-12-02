@@ -39,6 +39,7 @@ from pygitguardian.models import (
     SecretIncidentSchema,
     SecretOccurrence,
     SecretOccurrenceSchema,
+    TokenScope,
 )
 
 from .conftest import create_secret_incident_payload
@@ -635,3 +636,25 @@ class TestModel:
 
         assert incident.severity == "catastrophic"
         assert incident.validity == "cannot_check"
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("SECRET_REVOKE", "secrets:revoke"),
+        ("ENDPOINTS_READ", "endpoints:read"),
+        ("HEALTH_CHECKS_READ", "health_checks:read"),
+        ("HEALTH_CHECKS_WRITE", "health_checks:write"),
+        ("NHI_OWNERSHIP_READ", "nhi:ownership:read"),
+        ("NHI_OWNERSHIP_WRITE", "nhi:ownership:write"),
+        ("SOURCES_SCAN", "sources:scan"),
+    ],
+)
+def test_token_scope_members(member: str, value: str):
+    """
+    GIVEN a scope of the GitGuardian public API
+    WHEN looking it up in TokenScope, by name and by value
+    THEN both give the same member
+    """
+    assert TokenScope[member] is TokenScope(value)
+    assert TokenScope[member] == value
