@@ -794,10 +794,14 @@ class TokenScope(str, Enum):
     IP_ALLOWLIST_WRITE = "ip_allowlist:write"
     SOURCES_READ = "sources:read"
     SOURCES_WRITE = "sources:write"
+    SOURCES_SCAN = "sources:scan"
     NHI_WRITE_VAULT = "nhi:write-vault"
     NHI_SEND_INVENTORY = "nhi:send-inventory"
     NHI_READ = "nhi:read"
     NHI_WRITE = "nhi:write"
+    NHI_OWNERSHIP_READ = "nhi:ownership:read"
+    NHI_OWNERSHIP_WRITE = "nhi:ownership:write"
+    ENDPOINTS_READ = "endpoints:read"
     ENDPOINTS_SEND = "endpoints:send"
     ENDPOINTS_ENROLL = "endpoints:enroll"
     AI_DISCOVER_SEND = "ai-discover:send"
@@ -805,8 +809,11 @@ class TokenScope(str, Enum):
     CUSTOM_TAGS_WRITE = "custom_tags:write"
     SECRET_READ = "secrets:read"
     SECRET_WRITE = "secrets:write"
+    SECRET_REVOKE = "secrets:revoke"
     SCAN_CREATE_INCIDENTS = "scan:create-incidents"
     PUBLIC_PERIMETER_VIEW = "public-perimeter:read"
+    HEALTH_CHECKS_READ = "health_checks:read"
+    HEALTH_CHECKS_WRITE = "health_checks:write"
 
 
 class APITokensResponseSchema(BaseSchema):
